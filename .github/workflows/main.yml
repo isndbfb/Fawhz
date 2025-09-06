@@ -1,0 +1,103 @@
+name: Kero RDP
+
+on:
+  workflow_dispatch:
+    inputs:
+      portmap_config_url:
+        description: 'Please paste the URL of the webpage or file you want to download:'
+        required: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+    - name: Install Chocolatey
+      run: |
+        Set-ExecutionPolicy Bypass -Scope Process -Force
+        [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor 3072
+        iex ((New-Object System.Net.WebClient).DownloadString('https://chocolatey.org/install.ps1'))
+        Start-Sleep -Seconds 30 # Delay to give the system a break
+
+    - name: Install OpenVPN
+      run: |
+        choco install openvpn -y
+        Start-Sleep -Seconds 60 # Delay to give the system a break
+
+    - name: Validate Input URL
+      run: |
+        $inputUrl = "${{ github.event.inputs.portmap_config_url }}"
+        if (-not ($inputUrl -match '^https?://')) {
+          Write-Host "Invalid URL. Exiting script."
+          exit 1
+        }
+
+    - name: Download Portmap Configuration
+      run: |
+        $inputUrl = "${{ github.event.inputs.portmap_config_url }}"
+        $fileName = [System.IO.Path]::GetFileName($inputUrl)
+        $newUrl = "https://raw.githubusercontent.com/KeroLive/KeroTech/main/config/$fileName"
+        Invoke-WebRequest -Uri $newUrl -OutFile "C:\portmap.ovpn"
+        Start-Sleep -Seconds 30 # Delay
+
+    - name: Enable Remote Desktop
+      run: |
+        Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+        Start-Sleep -Seconds 20 # Delay
+
+    - name: Set RDP Authentication
+      run: |
+        Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 1
+        Start-Sleep -Seconds 20 # Delay
+
+    - name: Create Users if Not Exist
+      run: |
+        $users = @("KeroAdmin", "Kero")
+        foreach ($user in $users) {
+          if (-not (Get-LocalUser -Name $user -ErrorAction SilentlyContinue)) {
+            New-LocalUser -Name $user -Password (ConvertTo-SecureString -AsPlainText "P@ssw0rd!" -Force) -FullName "$user" -Description "Local user $user"
+            Add-LocalGroupMember -Group "Administrators" -Member $user
+            Write-Output "User $user created."
+          } else {
+            Write-Output "User $user already exists."
+          }
+        }
+        Start-Sleep -Seconds 20 # Delay
+
+    - name: RDP Port Configuration
+      run: |
+        Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "PortNumber" -Value 4000
+        New-NetFirewallRule -DisplayName "RDP Port 4000" -Direction Inbound -Protocol TCP -LocalPort 4000 -Action Allow
+        Start-Sleep -Seconds 30 # Delay
+
+    - name: Restart Remote Desktop Service
+      run: |
+        Restart-Service -Name "TermService" -Force
+        Start-Sleep -Seconds 60 # Delay
+
+    - name: Set Unlimited RDP Session Time Limit (Group Policy)
+      run: |
+        $policies = @("MaxIdleTime", "MaxDisconnectTime", "MaxConnectionTime")
+        foreach ($policy in $policies) {
+          Set-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services' -Name $policy -Value 0
+        }
+        Start-Sleep -Seconds 30 # Delay
+
+    - name: Set Unlimited RDP Session Time in Registry (Alternative)
+      run: |
+        $properties = @("IdleWinStationPoolCount", "MaxIdleTime", "MaxDisconnectionTime")
+        foreach ($property in $properties) {
+          New-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name $property -PropertyType DWord -Value 0 -Force
+        }
+        Start-Sleep -Seconds 30 # Delay
+
+    - name: Display Credentials
+      run: |
+        Write-Output "User Name: KeroAdmin"
+        Write-Output "Password: P@ssw0rd!"
+        Start-Sleep -Seconds 10 # Delay
+
+    - name: Start OpenVPN
+      run: |
+        Start-Process -NoNewWindow -FilePath "C:\Program Files\OpenVPN\bin\openvpn.exe" -ArgumentList "--config C:\portmap.ovpn" -Wait
+        Start-Sleep -Seconds 60 # Delay
